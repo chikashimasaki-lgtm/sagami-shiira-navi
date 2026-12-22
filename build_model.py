@@ -20,6 +20,9 @@ LISTAPI = os.environ.get("CATCH_LIST_API", "").strip()
 LAT, LON = 35.27, 139.35
 Z2H = str.maketrans("０１２３４５６７８９", "0123456789")
 
+class ScrapeError(Exception):
+    """釣果リストを最後まで取得できなかった。"""
+
 # ───────── 1. スクレイプ ─────────
 def fetch_list(p):
     req = urllib.request.Request(f"{LISTAPI}?p={p}", headers={"User-Agent": UA})
@@ -50,13 +53,21 @@ def parse_page(htmltext):
                     "anglers": sum(anglers) if anglers else None})
     return out
 
+def fetch_with_retry(p, tries=3, wait=5):
+    for n in range(1, tries + 1):
+        try:
+            return fetch_list(p)
+        except Exception as e:
+            # 取得元の URL は公開しない方針なので、例外の文面は出さず種類だけ残す
+            print(f"  p={p} 取得失敗 {n}/{tries} {type(e).__name__}", file=sys.stderr)
+            if n == tries:
+                raise ScrapeError(f"p={p} を取得できません") from None
+            time.sleep(wait * n)
+
 def scrape(cutoff, limit=260):
     recs, p = [], 1
     while p <= limit:
-        try:
-            page = fetch_list(p)
-        except Exception as e:
-            print(f"  p={p} error {e}", file=sys.stderr); break
+        page = fetch_with_retry(p)   # 最後まで取れないときは例外で止める（途中までの釣果でモデルを上書きしない）
         dates = re.findall(r"20\d{2}年\d{2}月\d{2}日", page)
         recs += parse_page(page)
         if dates:
@@ -145,7 +156,7 @@ def build_model(catch, sst, cutoff=None):
         "insights": [
             f"海面水温が最大の決定要因。25℃が分岐点、27℃超で爆発的に釣れる(過去2年: 27℃超で平均{_avg(rows,27)}本/人)。",
             "最盛期は8〜9月。6〜7月は1本台/人で発展途上。",
-            f"水温の急上昇期より高水温が定着した安定期が好釣果(SST×釣果の傾向)。",
+            "水温の急上昇期より高水温が定着した安定期が好釣果(SST×釣果の傾向)。",
             "最大風速25km/h超は釣果激減。強風日は避ける。",
             "波高は釣果への影響は小さいが、1.5m超は出船注意・2.2m超は出船中止の目安(安全最優先)。",
             "船長コメント頻出: ナブラ・モジ・潮目・サメ付きイワシ団子・流木に着く。進行方向の先へキャストしメーターオーバーを獲る。",
@@ -171,15 +182,20 @@ def main():
     today = datetime.date.today()
     cutoff = two_years_ago(today).isoformat()
     print(f"スクレイプ開始 cutoff={cutoff}（実行日から動的に過去2年）")
-    catch = scrape(cutoff)
+    try:
+        catch = scrape(cutoff)
+    except ScrapeError as e:
+        print(f"釣果の取得が途中で失敗（{e}）→ 既存 model.json を維持して終了", file=sys.stderr)
+        sys.exit(1)   # 成功扱いにすると、更新が止まっていることに気づけない
     if not catch:
         print("釣果0件取得 → 既存model.jsonを維持して終了", file=sys.stderr)
         sys.exit(0)
     print(f"  シイラ船 {len(catch)}件 ({catch[0]['date']}〜{catch[-1]['date']})")
     sst = fetch_sst(cutoff, today.isoformat())
     model = build_model(catch, sst, cutoff)
-    json.dump(catch, open("shiira_catch.json", "w"), ensure_ascii=False, indent=1)
-    json.dump(model, open("model.json", "w"), ensure_ascii=False, indent=1)
+    for path, data in (("shiira_catch.json", catch), ("model.json", model)):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
     print(f"完了: 出船{model['history']['days']}日 釣果率{model['history']['catch_rate']} "
           f"相関SST={model['history']['corr']['sst']}")
 
