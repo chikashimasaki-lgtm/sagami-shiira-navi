@@ -88,16 +88,23 @@ const dayMean=(times,vals)=>{
   const o={};for(const d in m)o[d]=m[d].reduce((a,b)=>a+b,0)/m[d].length;return o;
 };
 const rankOf=s=>{for(const[n,th]of MODEL.scoring.rank)if(s>=th)return n;return'E';};
+// 画面に差し込む文字列は必ずエスケープする
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function getJson(url,label,opt){
+  const r=await fetch(url,opt);
+  if(!r.ok)throw new Error(`${label}が応答しません（HTTP ${r.status}）。時間をおいて再読み込みしてください`);
+  return r.json();
+}
 const WD=["日","月","火","水","木","金","土"];
 
 async function load(){
   const el=document.getElementById('content');
   try{
-    MODEL=await fetch('./model.json',{cache:'no-store'}).then(r=>r.json());
-    const mar=await fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${SPOT.lat}&longitude=${SPOT.lon}`+
-      `&daily=wave_height_max&hourly=sea_surface_temperature&past_days=8&forecast_days=11&timezone=Asia%2FTokyo`).then(r=>r.json());
-    const wx=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${SPOT.lat}&longitude=${SPOT.lon}`+
-      `&daily=wind_speed_10m_max,weather_code&forecast_days=11&timezone=Asia%2FTokyo`).then(r=>r.json());
+    MODEL=await getJson('./model.json','釣果モデル',{cache:'no-store'});
+    const mar=await getJson(`https://marine-api.open-meteo.com/v1/marine?latitude=${SPOT.lat}&longitude=${SPOT.lon}`+
+      `&daily=wave_height_max&hourly=sea_surface_temperature&past_days=8&forecast_days=11&timezone=Asia%2FTokyo`,'海況データ');
+    const wx=await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${SPOT.lat}&longitude=${SPOT.lon}`+
+      `&daily=wind_speed_10m_max,weather_code&forecast_days=11&timezone=Asia%2FTokyo`,'天気データ');
 
     const sst=dayMean(mar.hourly.time,mar.hourly.sea_surface_temperature);
     const wave=Object.fromEntries(mar.daily.time.map((d,i)=>[d,mar.daily.wave_height_max[i]]));
@@ -111,7 +118,7 @@ async function load(){
     const rows=days.map(d=>{
       const st=sst[d];
       const i=sstDays.indexOf(d);
-      const trend=(i>=7)?(sst[d]-sst[sstDays[i-7]]):0.3;
+      const trend=(st!=null&&i>=7)?(st-sst[sstDays[i-7]]):0.3;
       const wv=wave[d], wd=wind[d]??15;
       const f_sst=st!=null?piecewise(S.sst_curve,st):0.5;
       const f_sea=S.season_month[String(parseInt(d.slice(5,7)))];
@@ -125,7 +132,7 @@ async function load(){
       return {d,st,wv,wd,score,rank:rankOf(score),dep,depTxt};
     });
     render(rows);
-  }catch(e){el.innerHTML=`<div class="error">取得失敗: ${e.message}</div>`;}
+  }catch(e){el.innerHTML=`<div class="error">取得失敗: ${esc(e.message)}</div>`;}
 }
 
 function render(rows){
@@ -134,11 +141,11 @@ function render(rows){
   // 分析サマリー
   const sstBars=H.by_sst.map(b=>{
     const pct=Math.min(100,(b.avg??0)/4.5*100);
-    return `<div class="barrow"><span class="lab">${b.range}℃</span>
+    return `<div class="barrow"><span class="lab">${esc(b.range)}℃</span>
       <span class="bx"><i style="width:${pct}%"></i></span><span class="nm">${b.avg??'-'}本</span></div>`;}).join('');
   const monBars=H.by_month.map(b=>{
     const pct=Math.min(100,(b.avg??0)/5.7*100);
-    return `<div class="barrow"><span class="lab">${b.range.split('–')[0]}月</span>
+    return `<div class="barrow"><span class="lab">${esc(b.range.split('–')[0])}月</span>
       <span class="bx"><i style="width:${pct}%"></i></span><span class="nm">${b.avg??'-'}本</span></div>`;}).join('');
 
   // TOP3（波予報が穏やかな日）
@@ -147,7 +154,7 @@ function render(rows){
   let html=`
   <div class="card"><h2>📊 過去2年の実績分析</h2>
     <div class="stats">
-      <div class="stat"><div class="l">分析期間</div><div class="v" style="font-size:.82rem">${H.period[0]}〜${H.period[1]}</div></div>
+      <div class="stat"><div class="l">分析期間</div><div class="v" style="font-size:.82rem">${esc(H.period[0])}〜${esc(H.period[1])}</div></div>
       <div class="stat"><div class="l">出船日数</div><div class="v">${H.days}日</div></div>
       <div class="stat"><div class="l">釣果あり率</div><div class="v">${Math.round(H.catch_rate*100)}%</div></div>
       <div class="stat"><div class="l">最高記録</div><div class="v">${H.max_day.caught}本</div></div>
@@ -157,14 +164,14 @@ function render(rows){
   </div>
 
   <div class="card"><h2>🎯 釣果が上がる条件（分析からの推測）</h2>
-    <ul class="ins">${MODEL.insights.map(i=>`<li>${i}</li>`).join('')}</ul>
+    <ul class="ins">${MODEL.insights.map(i=>`<li>${esc(i)}</li>`).join('')}</ul>
   </div>
 
   <div class="card"><h2>🏆 推奨TOP3（波予報 穏やか・10日内）</h2>
     <div class="top3">${top3.map((r,i)=>`<div class="top" style="border-color:${c(r.rank)}">
       <div class="rk" style="color:${c(r.rank)}">${r.rank}</div>
       <div class="dt">${fmtD(r.d)}</div>
-      <div class="sc">スコア ${r.score}<br>SST${r.st?.toFixed(1)}℃</div></div>`).join('')||'<div class="sc">波予報が穏やかな日がありません</div>'}</div>
+      <div class="sc">スコア ${r.score}<br>SST${r.st!=null?r.st.toFixed(1)+'℃':'不明'}</div></div>`).join('')||'<div class="sc">波予報が穏やかな日がありません</div>'}</div>
   </div>
 
   <div class="card"><h2>📅 10日先ランキング</h2><div class="grid">`;
@@ -172,7 +179,7 @@ function render(rows){
     html+=`<div class="day ${r.dep==='cancel'?'cancel':''}">
       <div class="rkbadge" style="background:${c(r.rank)}">${r.rank}</div>
       <div class="dinfo"><div class="dt">${fmtD(r.d)}</div>
-        <div class="cond">SST ${r.st?r.st.toFixed(1):'-'}℃ ・ 波 ${r.wv!=null?r.wv.toFixed(1):'-'}m ・ 風 ${Math.round(r.wd)}km/h</div></div>
+        <div class="cond">SST ${r.st!=null?r.st.toFixed(1):'-'}℃ ・ 波 ${r.wv!=null?r.wv.toFixed(1):'-'}m ・ 風 ${Math.round(r.wd)}km/h</div></div>
       <div class="dright"><div class="sc">${r.score}</div><div class="dep ${r.dep}">${r.depTxt}</div></div>
     </div>`;
   });
